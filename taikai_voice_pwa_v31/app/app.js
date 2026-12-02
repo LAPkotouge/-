@@ -497,14 +497,27 @@ $("v31QuickUndoBtn")?.addEventListener("click",quickUndoLatest);
 $("v31GapFillBtn")?.addEventListener("click",fillGapWithMuri);
 $("v31GapDismissBtn")?.addEventListener("click",()=>{clearGapFill();$("status").textContent="人数抜け補完を見送りました";});
 $("v31ExitRaceBtn")?.addEventListener("click",()=>{if(!confirm("本番モードを終了しますか？\n受付データは消えません。"))return;stopRecognition();setRaceLiveMode(false);});
-window.addEventListener("online",renderStartFlow);window.addEventListener("offline",renderStartFlow);$("registerBtn").addEventListener("click",registerManual);$("v31StandardRegister")?.addEventListener("click",registerManual);$("numberInput").addEventListener("keydown",e=>{if(e.key==="Enter")registerManual()});$("muriBtn").addEventListener("click",()=>{add("ムリ",false,"ボタン",0,0,"ボタン");});$("cancelLastBtn").addEventListener("click",()=>{v31ConfirmCancel();});$("deleteNumberBtn").addEventListener("click",deleteNumber);$("deleteNumberInput").addEventListener("keydown",e=>{if(e.key==="Enter")deleteNumber()});$("manModeBtn")?.addEventListener("click",()=>{});$("settingsBtn").addEventListener("click",()=>{if(listening)stopRecognition();if(raceLiveMode)setRaceLiveMode(false);fillSettings();$("settingsPanel").hidden=false});$("closeSettings").addEventListener("click",()=>$("settingsPanel").hidden=true);$("saveSettings").addEventListener("click",saveSettings);$("clearRecordsBtn").addEventListener("click",clearRecords);$("testConnectionBtn").addEventListener("click",testDestination);$("sMode").addEventListener("change",()=>{const rw=$("relayGapWrap");if(rw)rw.hidden=!["RELAY","EKIDEN_LAP"].includes($("sMode").value);});window.addEventListener("online",()=>{render();(window.v31ReliableSend?window.v31ReliableSend():processQueue());});window.addEventListener("offline",render);setInterval(refreshClock,500);window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;$("installBtn").hidden=false});$("installBtn").addEventListener("click",async()=>{if(deferredInstall){deferredInstall.prompt();await deferredInstall.userChoice;deferredInstall=null;$("installBtn").hidden=true}});if("serviceWorker" in navigator){
+window.addEventListener("online",renderStartFlow);window.addEventListener("offline",renderStartFlow);(function bindV31Register(){
+  const button=$("registerBtn");
+  if(window.PointerEvent){
+    button.addEventListener("pointerdown",e=>{
+      if(e.button!==0||!e.isPrimary||button.disabled)return;
+      e.preventDefault();
+      registerManual();
+    });
+    button.addEventListener("click",e=>{
+      e.preventDefault();
+      if(e.detail===0&&!e.pointerType&&!button.disabled)registerManual();
+    });
+  }else button.addEventListener("click",registerManual);
+})();$("v31StandardRegister")?.addEventListener("click",registerManual);$("numberInput").addEventListener("keydown",e=>{if(e.key==="Enter")registerManual()});$("muriBtn").addEventListener("click",()=>{add("ムリ",false,"ボタン",0,0,"ボタン");});$("cancelLastBtn").addEventListener("click",()=>{v31ConfirmCancel();});$("deleteNumberBtn").addEventListener("click",deleteNumber);$("deleteNumberInput").addEventListener("keydown",e=>{if(e.key==="Enter")deleteNumber()});$("manModeBtn")?.addEventListener("click",()=>{});$("settingsBtn").addEventListener("click",()=>{if(listening)stopRecognition();if(raceLiveMode)setRaceLiveMode(false);fillSettings();$("settingsPanel").hidden=false});$("closeSettings").addEventListener("click",()=>$("settingsPanel").hidden=true);$("saveSettings").addEventListener("click",saveSettings);$("clearRecordsBtn").addEventListener("click",clearRecords);$("testConnectionBtn").addEventListener("click",testDestination);$("sMode").addEventListener("change",()=>{const rw=$("relayGapWrap");if(rw)rw.hidden=!["RELAY","EKIDEN_LAP"].includes($("sMode").value);});window.addEventListener("online",()=>{render();(window.v31ReliableSend?window.v31ReliableSend():processQueue());});window.addEventListener("offline",render);setInterval(refreshClock,500);window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;$("installBtn").hidden=false});$("installBtn").addEventListener("click",async()=>{if(deferredInstall){deferredInstall.prompt();await deferredInstall.userChoice;deferredInstall=null;$("installBtn").hidden=true}});if("serviceWorker" in navigator){
   let swReloading=false;
   navigator.serviceWorker.addEventListener("controllerchange",()=>{
     if(swReloading)return;
     swReloading=true;
     location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=31prod18",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("sw.js?v=31prod19",{updateViaCache:"none"}).then(reg=>{
     reg.update().catch(()=>{});
     document.addEventListener("visibilitychange",()=>{
       if(document.visibilityState==="visible")reg.update().catch(()=>{});
