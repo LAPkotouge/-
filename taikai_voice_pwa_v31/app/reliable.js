@@ -24,6 +24,14 @@
       return JSON.parse(body.slice(prefix.length,-2));
     }finally{clearTimeout(timer);}
   }
+  const capabilities=new Map();
+  async function capability(endpoint){
+    if(capabilities.get(endpoint)===true)return true;
+    const r=await request(endpoint,'BATCH_CAPABILITY_V13');
+    if(r.ok&&r.version==='V13'&&r.batch===true){capabilities.set(endpoint,true);return true;}
+    if(r.ok===false && /unknown|unsupported|不明|未対応/i.test(String(r.error||r.message||'')))return false;
+    throw Error('GAS capability unconfirmed');
+  }
   async function drain(){
     if(sending||!sendQueue.length||!cfg.endpoint||!navigator.onLine||Date.now()<retryAt)return;
     sending=true;
@@ -35,6 +43,11 @@
           if(destination(p)!==destination(first))break;
           if(batch.length&&encodeURIComponent(JSON.stringify([...batch,p])).length>6500)break;
           batch.push(p);
+        }
+        if(!await capability(first.endpoint)){
+          // Legacy compatibility only after explicit unsupported response.
+          await fetch(first.endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(first)});
+          sendQueue=sendQueue.filter(x=>String(x.id)!==String(first.id));save();render();continue;
         }
         const r=await request(first.endpoint,'RECORD_BATCH_V13',batch);
         if(!r.ok||r.version!=='V13'||!Array.isArray(r.ids)||!batch.every(x=>r.ids.includes(String(x.id))))throw Error(r.error||'ACK mismatch');
