@@ -1,69 +1,114 @@
-// =====================================================
-// V30安定化：受付データ送信をJSONP ACK方式へ変更
-// ・Apps Scriptが実際に登録成功した時だけ送信キューから削除
-// ・通信失敗／タイムアウト時はキューを保持して自動再送
-// ・同一記録IDの再送はApps Script側で重複登録を防止
-// =====================================================
+// 受領確認を受けた操作だけを端末の送信キューから除く。
 (function setupReliableRecordTransport(){
-  let sending=false;
-  function payload(item){const masterId=(document.getElementById('sharedMasterId')?.value||localStorage.getItem('lap_number_active_master_id')||localStorage.getItem('lap_number_shared_master_id')||localStorage.getItem('taikai_voice_shared_master_id_v1')||'').trim();const date=String(item.date||cfg.date||'');const year=date.slice(0,4)||String(new Date().getFullYear());return {...item,inputType:item.inputType||(item.recognized?'音声認識':'ボタン'),sheetId:item.sheetId||cfg.sheetId||'',masterId,year,event:String(item.event||cfg.event||''),date,mode:String(item.mode||cfg.mode||''),relayGap:String(cfg.relayGap||''),endpoint:String(cfg.endpoint||''),action:'RECORD_ADD'};}
-  // V13 candidate: preserve queue until explicit acknowledgement.
-  let retryAt=0, serial=0;
-  const routes=new WeakMap();
-  function route(item){if(!routes.has(item))routes.set(item,payload(item));return routes.get(item);}
-  function destination(r){return JSON.stringify([r.sheetId||'',r.masterId||'',r.year||'',r.event||'',r.date||'',r.point||'',r.mode||'',r.endpoint||'']);}
+  const ADD="RECORD_BATCH_V13", REMOVE="RECORD_REMOVE_V13";
+  const capabilities=new Set();
+  let sending=false, retryAt=0, serial=0;
+
+  function destination(item){
+    return JSON.stringify([item.endpoint,item.sheetId,item.masterId,item.year,item.event,item.date,item.point,item.mode]);
+  }
+
+  function adoptLegacyDestination(item){
+    if(item.endpoint!=null) return false;
+    const date=String(item.date||cfg.date||"");
+    Object.assign(item,{
+      endpoint:String(cfg.endpoint||"").trim(),
+      sheetId:item.sheetId??cfg.sheetId??"",
+      masterId:recordMasterId(),
+      relayGap:cfg.relayGap,
+      date
+    });
+    if(!item.endpoint){delete item.endpoint;return false;}
+    return true;
+  }
+
+  function payload(item){
+    const {id,endpoint,sheetId,masterId,relayGap,event,date,point,mode,staff,time,value,
+      recognized,inputType,lap,duplicate,duplicateType,suspiciousRepeat}=item;
+    const year=String(date||"").slice(0,4)||String(new Date().getFullYear());
+    return {id:String(id||""),endpoint,sheetId,masterId,year,relayGap,event,date,point,mode,
+      staff,time,value,recognized,inputType,lap,duplicate,duplicateType,suspiciousRepeat};
+  }
+
   async function request(endpoint,action,items){
-    const cb='v13ack_'+Date.now()+'_'+(++serial);
-    const url=endpoint+'?action='+action+'&callback='+cb+(items?'&payload='+encodeURIComponent(JSON.stringify(items)):'');
+    const cb="v13ack_"+Date.now()+"_"+(++serial);
+    const url=new URL(endpoint);
+    url.searchParams.set("action",action);
+    url.searchParams.set("callback",cb);
+    if(items)url.searchParams.set("payload",JSON.stringify(items));
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),15000);
-    try {
-      const res=await fetch(url,{credentials:'omit',redirect:'follow',cache:'no-store',signal:controller.signal});
-      if(!res.ok)throw Error('HTTP '+res.status);
-      const body=(await res.text()).trim(),prefix=cb+'(';
-      if(!body.startsWith(prefix)||!body.endsWith(');'))throw Error('ACK format');
+    try{
+      const res=await fetch(url.toString(),{credentials:"omit",redirect:"follow",cache:"no-store",signal:controller.signal});
+      if(!res.ok)throw Error("HTTP "+res.status);
+      const body=(await res.text()).trim(), prefix=cb+"(";
+      if(!body.startsWith(prefix)||!body.endsWith(");"))throw Error("ACK format");
       return JSON.parse(body.slice(prefix.length,-2));
     }finally{clearTimeout(timer);}
   }
-  const capabilities=new Map();
-  async function capability(endpoint){
-    if(capabilities.get(endpoint)===true)return true;
-    const r=await request(endpoint,'BATCH_CAPABILITY_V13');
-    if(r.ok&&r.version==='V13'&&r.batch===true){capabilities.set(endpoint,true);return true;}
-    if(r.ok===false && /unknown|unsupported|不明|未対応/i.test(String(r.error||r.message||'')))return false;
-    throw Error('GAS capability unconfirmed');
+
+  async function checkCapability(endpoint, fresh=false){
+    if(!fresh&&capabilities.has(endpoint))return;
+    if(fresh)capabilities.delete(endpoint);
+    const response=await request(endpoint,"BATCH_CAPABILITY_V13");
+    if(!response.ok||response.version!=="V13"||response.batch!==true||response.remove!==true){
+      throw Error("V13 record and removal ACK required");
+    }
+    capabilities.add(endpoint);
   }
+
+  function nextOperation(){
+    const removal=sendQueue.find(item=>item.action===REMOVE);
+    const first=removal||sendQueue[0];
+    const data=payload(first);
+    const operation={action:removal?REMOVE:ADD,items:[first],data:[data],endpoint:data.endpoint};
+    if(removal){
+      const {id,sheetId,masterId,year,event,date,point,mode,relayGap,endpoint}=data;
+      operation.data=[{id,sheetId,masterId,year,event,date,point,mode,relayGap,endpoint}];
+      return operation;
+    }
+    for(const item of sendQueue.slice(1,10)){
+      const entry=payload(item);
+      if(destination(entry)!==destination(data))break;
+      if(encodeURIComponent(JSON.stringify([...operation.data,entry])).length>6500)break;
+      operation.items.push(item);
+      operation.data.push(entry);
+    }
+    return operation;
+  }
+
   async function drain(){
-    if(sending||!sendQueue.length||!cfg.endpoint||!navigator.onLine||Date.now()<retryAt)return;
+    if(sending||!sendQueue.length||!navigator.onLine||Date.now()<retryAt)return;
     sending=true;
     try{
       while(sendQueue.length&&navigator.onLine){
-        const first=route(sendQueue[0]), batch=[];
-        for(const item of sendQueue.slice(0,10)){
-          const p=route(item);
-          if(destination(p)!==destination(first))break;
-          if(batch.length&&encodeURIComponent(JSON.stringify([...batch,p])).length>6500)break;
-          batch.push(p);
-        }
-        if(!await capability(first.endpoint)){
-          // Legacy compatibility only after explicit unsupported response.
-          await fetch(first.endpoint,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(first)});
-          sendQueue=sendQueue.filter(x=>String(x.id)!==String(first.id));save();render();continue;
-        }
-        const r=await request(first.endpoint,'RECORD_BATCH_V13',batch);
-        if(!r.ok||r.version!=='V13'||!Array.isArray(r.ids)||!batch.every(x=>r.ids.includes(String(x.id))))throw Error(r.error||'ACK mismatch');
-        const ids=new Set(batch.map(x=>String(x.id)));
-        sendQueue=sendQueue.filter(x=>!ids.has(String(x.id)));save();render();
+        if(sendQueue.map(adoptLegacyDestination).some(Boolean))save();
+        const operation=nextOperation();
+        if(!operation.endpoint)return;
+        await checkCapability(operation.endpoint);
+        if(!navigator.onLine)break;
+        if(operation.items.some(item=>!sendQueue.includes(item)))continue;
+        const response=await request(operation.endpoint,operation.action,operation.data);
+        if(!response.ok||response.version!=="V13"||!Array.isArray(response.ids)||
+          !operation.data.every(item=>response.ids.includes(item.id)))throw Error("ACK mismatch");
+        const acknowledged=new Set(operation.items);
+        const previous=sendQueue;
+        sendQueue=previous.filter(item=>!acknowledged.has(item));
+        try{save();}catch(error){sendQueue=previous;throw error;}
+        render();
       }
-    }catch(e){retryAt=Date.now()+3000;console.warn('V13 queue retained',e);}
-    finally{sending=false;}
+    }catch(error){
+      capabilities.clear();
+      retryAt=Date.now()+3000;
+      console.warn("V13 queue retained",error);
+    }finally{sending=false;}
   }
-  // restore.js が先に定義した processQueue もここで一本化する。
-  // 2本の送信処理が同じsendQueueをshiftすると未送信レコードを飛ばす競合が起きるため。
-  processQueue=drain;
+
   window.v31ReliableSend=drain;
   window.v31ProcessQueue=drain;
-  setInterval(()=>{if(sendQueue.length&&navigator.onLine)drain();},250);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)drain();});
-  window.addEventListener('focus',drain);
+  window.v31CheckRecordTransport=endpoint=>checkCapability(endpoint,true);
+  setInterval(drain,250);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)drain();});
+  window.addEventListener("focus",drain);
+  window.addEventListener("online",()=>{retryAt=0;drain();});
   setTimeout(drain,100);
 })();

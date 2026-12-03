@@ -8,7 +8,7 @@ const KEY_PACK = "lap_number_v31_pack_mode";
 const KEY_FIELD_LOCK = "lap_number_v31_field_lock";
 
 let cfg = { event:"大会名未設定", date:"", mode:"MARATHON", bibRange:"MIXED", point:"地点未設定", staff:"", top:"", relayGap:1, endpoint:"", sheetId:"", sheetName:"" };
-let records = [], sendQueue = [], ok = 0, muri = 0, recognition = null, listening = false, restartTimer = null, deferredInstall = null, isSending = false, manMode = false, seqCounter = 0;
+let records = [], sendQueue = [], ok = 0, muri = 0, recognition = null, listening = false, restartTimer = null, deferredInstall = null, manMode = false, seqCounter = 0;
 let lastSpeech = "—";
 let speechCandidateTs = 0;
 let packMode = false;
@@ -41,6 +41,10 @@ function load(){
   cfg.sheetName = String(cfg.sheetName||"").trim();
   try{ records = JSON.parse(localStorage.getItem(KEY_REC)||"[]"); }catch{ records=[]; }
   try{ sendQueue = JSON.parse(localStorage.getItem(KEY_QUEUE)||"[]"); }catch{ sendQueue=[]; }
+  const pendingRemovals=new Set(sendQueue.filter(item=>item.action==="RECORD_REMOVE_V13").map(item=>String(item.id)));
+  for(const record of records){
+    if(pendingRemovals.has(String(record.id)))record.cancelled=true;
+  }
   manMode = false; // V31: 万台は自動判定。旧端末設定は使用しない。
   packMode = localStorage.getItem(KEY_PACK)==="1";
   fieldLock = localStorage.getItem(KEY_FIELD_LOCK)==="1";
@@ -251,7 +255,7 @@ function relayLast(value){
 function timeFromTs(ts){ return new Date(ts||Date.now()).toLocaleTimeString("ja-JP",{hour12:false}); }
 function makeRecordBase(value,recognized,rawSpeech,captureTs,confidence=0,inputType=""){
   const recognizedTs=Date.now(), acceptedTs=Number(captureTs)||recognizedTs;
-  return {id:recognizedTs+"_"+Math.random().toString(36).substr(2,5),seqNo:nextSeq(),value,recognized,time:timeFromTs(acceptedTs),ts:acceptedTs,captureTs:acceptedTs,recognizedTs,recognitionDelayMs:Math.max(0,recognizedTs-acceptedTs),confidence:Number(confidence)||0,inputType:inputType||(recognized?"音声認識":"ボタン"),event:cfg.event,date:cfg.date,point:cfg.point,staff:cfg.staff,mode:cfg.mode,rawSpeech,sheetId:cfg.sheetId||""};
+  return {id:recognizedTs+"_"+Math.random().toString(36).substr(2,5),seqNo:nextSeq(),value,recognized,time:timeFromTs(acceptedTs),ts:acceptedTs,captureTs:acceptedTs,recognizedTs,recognitionDelayMs:Math.max(0,recognizedTs-acceptedTs),confidence:Number(confidence)||0,inputType:inputType||(recognized?"音声認識":"ボタン"),event:cfg.event,date:cfg.date,point:cfg.point,staff:cfg.staff,mode:cfg.mode,rawSpeech,sheetId:cfg.sheetId||"",endpoint:cfg.endpoint||"",masterId:recordMasterId(),relayGap:cfg.relayGap};
 }
 
 function add(value,recognized=true,rawSpeech="",captureTs=0,confidence=0,inputType=""){
@@ -280,11 +284,51 @@ function add(value,recognized=true,rawSpeech="",captureTs=0,confidence=0,inputTy
   else if(duplicate)$("status").textContent=`△ ${value}：過去にも受付あり（${duplicateSeconds}秒前）`;
 }
 function showRecognitionRaw(s){ lastSpeech=s||"（空）";if($("rawSpeechValue"))$("rawSpeechValue").textContent=lastSpeech; }
-function cancelLast(){ const i=records.findIndex(r=>!r.cancelled);if(i<0){$("status").textContent="キャンセルする登録データがありません";return}const r=records[i];r.cancelled=true;r.cancelledAt=now();r.cancelledBy="キャンセル";sendQueue=sendQueue.filter(q=>q.id!==r.id);save();render();$("status").textContent=`直前の「${r.value}」をキャンセルしました`; }
-
-async function deleteNumber(){const input=$("deleteNumberInput");if(!input)return;const target=parseNumber(input.value.trim());if(!target||target==="MURI"||target==="CANCEL"){alert(cfg.mode==="EKIDEN"?"削除する駅伝番号を 125-3 の形式で入力してください。":"削除するナンバーを1～99999で入力してください。");input.focus();return;}const i=records.findIndex(r=>!r.cancelled&&String(r.value)===String(target)&&(!r.event||r.event===cfg.event)&&(!r.point||r.point===cfg.point));if(i<0){$("status").textContent=`「${target}」は現在のアプリ内登録にありません`;input.select();return;}const r=records[i],lapText=r.mode==="EKIDEN_LAP"&&r.lap?`（${r.lap}区通過${r.invalidGap?"・重複":""}）`:r.mode==="RELAY"&&r.lap?`（${r.lap}周目${r.invalidGap?"・重複":""}）`:"";if(!confirm(`「${target}」${lapText}を削除しますか？\n\n最も新しい登録1件だけを削除します。\nこの操作は元に戻せません。`))return;r.cancelled=true;r.cancelledAt=now();r.cancelledBy="番号指定削除";sendQueue=sendQueue.filter(q=>q.id!==r.id);save();render();input.value="";$("status").textContent=`「${target}」${lapText}を削除しました`;if(cfg.endpoint&&navigator.onLine){try{await fetch(cfg.endpoint,{method:"POST",mode:"no-cors",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"DELETE",id:r.id||"",seqNo:r.seqNo||"",point:r.point||cfg.point||"",value:r.value||"",mode:r.mode||cfg.mode||"",event:r.event||cfg.event||"",date:r.date||cfg.date||"",staff:r.staff||cfg.staff||"",lap:r.lap||"",time:r.time||"",sheetId:r.sheetId||cfg.sheetId||""})});$("status").textContent=`「${target}」削除送信完了`;}catch{$("status").textContent=`「${target}」はアプリから削除済・シート削除送信失敗`;}}input.focus();}
-
-async function processQueue(){if(isSending||!sendQueue.length||!cfg.endpoint||!navigator.onLine)return;isSending=true;while(sendQueue.length&&navigator.onLine){const item=sendQueue[0];try{const payload={...item,sheetId:item.sheetId||cfg.sheetId||""};const c=new AbortController(),t=setTimeout(()=>c.abort(),5000);await fetch(cfg.endpoint,{method:"POST",mode:"no-cors",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:c.signal});clearTimeout(t);sendQueue.shift();save();render();}catch{break}}isSending=false;}
+function recordMasterId(){
+  return String($("sharedMasterId")?.value||localStorage.getItem("lap_number_active_master_id")||localStorage.getItem("lap_number_shared_master_id")||localStorage.getItem("taikai_voice_shared_master_id_v1")||"").trim();
+}
+function removeRecord(r, reason){
+  const pending=sendQueue.find(item=>String(item.id)===String(r.id));
+  const original=pending||r;
+  const removal={
+    ...original,
+    endpoint:original.endpoint??cfg.endpoint,
+    masterId:original.masterId??recordMasterId(),
+    sheetId:original.sheetId??cfg.sheetId,
+    relayGap:original.relayGap??cfg.relayGap,
+    action:"RECORD_REMOVE_V13"
+  };
+  const other=sendQueue.filter(item=>String(item.id)!==String(r.id));
+  if(removal.endpoint&&r.id) other.push(removal);
+  try{
+    localStorage.setItem(KEY_QUEUE,JSON.stringify(other));
+  }catch{
+    alert("端末に取消・削除を保存できませんでした。空き容量を確認してください。");
+    return false;
+  }
+  r.cancelled=true;
+  r.cancelledAt=now();
+  r.cancelledBy=reason;
+  sendQueue=other;
+  save();
+  render();
+  processQueue();
+  return true;
+}
+function cancelLast(){
+  const r=records.find(item=>!item.cancelled);
+  if(!r){$("status").textContent="キャンセルする登録データがありません";return;}
+  if(!removeRecord(r,"キャンセル"))return false;
+  $("status").textContent="直前の「"+r.value+"」を取り消しました";
+  return true;
+}
+function deleteNumber(){const input=$("deleteNumberInput");if(!input)return;const target=parseNumber(input.value.trim());if(!target||target==="MURI"||target==="CANCEL"){alert(cfg.mode==="EKIDEN"?"削除する駅伝番号を 125-3 の形式で入力してください。":"削除するナンバーを1～99999で入力してください。");input.focus();return;}const i=records.findIndex(r=>!r.cancelled&&String(r.value)===String(target)&&(!r.event||r.event===cfg.event)&&(!r.point||r.point===cfg.point));if(i<0){$("status").textContent=`「${target}」は現在のアプリ内登録にありません`;input.select();return;}const r=records[i],lapText=r.mode==="EKIDEN_LAP"&&r.lap?`（${r.lap}区通過${r.invalidGap?"・重複":""}）`:r.mode==="RELAY"&&r.lap?`（${r.lap}周目${r.invalidGap?"・重複":""}）`:"";if(!confirm(`「${target}」${lapText}を削除しますか？\n\n最も新しい登録1件だけを削除します。\nこの操作は元に戻せません。`))return;
+  if(!removeRecord(r,"番号指定削除"))return;
+  input.value="";
+  $("status").textContent="「"+target+"」"+lapText+"を削除しました";
+  input.focus();
+}
+function processQueue(){return window.v31ReliableSend?.();}
 function registerManual(){if(listening)stopRecognition();const v=parseNumber($("numberInput").value.trim());if(v==="CANCEL"){cancelLast();$("numberInput").value="";return}if(!v){const input=$("numberInput");if(!input.value.trim())return;input.value="";input.dispatchEvent(new Event("input",{bubbles:true}));let notice=document.getElementById("v31InvalidNotice");if(!notice){notice=document.createElement("div");notice.id="v31InvalidNotice";notice.setAttribute("role","status");notice.style.cssText="color:#b91c1c;font-size:14px;font-weight:bold;position:absolute;bottom:100%;left:0;background:#fff;padding:4px;z-index:10;pointer-events:none";const parent=input.parentElement;parent.style.position="relative";parent.appendChild(notice);}notice.textContent=cfg.mode==="EKIDEN"?"無効な駅伝番号":"無効な番号（1～99999）";notice.hidden=false;clearTimeout(notice._timer);notice._timer=setTimeout(()=>{notice.hidden=true;},1500);return}add(v==="MURI"?"ムリ":v,v!=="MURI",$("numberInput").value.trim(),0,0,"手入力");v31PlaySound(v==="MURI"?"muri":"register");$("numberInput").value="";if(!$("numberInput").readOnly){try{$("numberInput").focus({preventScroll:true});}catch{$("numberInput").focus();}}}
 
 function recognitionQuality(conf){
@@ -424,8 +468,23 @@ const v=best?best.value:parseNumber(t);if(v==="CANCEL")v31ConfirmCancel();else i
 function stopRecognition(){listening=false;clearTimeout(restartTimer);const rec=recognition;recognition=null;speechCandidateTs=0;try{rec&&rec.abort()}catch{}render();}
 function fillSettings(){if($("sKeySound"))$("sKeySound").checked=cfg.keySound!==false;$("sEvent").value=cfg.event==="大会名未設定"?"":cfg.event;$("sDate").value=cfg.date;$("sMode").value=cfg.mode;if($("sBibRange"))$("sBibRange").value=cfg.bibRange||"MIXED";$("sPoint").value=cfg.point==="地点未設定"?"":cfg.point;$("sStaff").value=cfg.staff;$("sTop").value=cfg.top;$("sRelayGap").value=cfg.relayGap;$("sEndpoint").value=cfg.endpoint;$("sSheetId").value=cfg.sheetId||"";const rw=$("relayGapWrap");if(rw)rw.hidden=!["RELAY","EKIDEN_LAP"].includes(cfg.mode);const cs=$("connectionStatus");if(cs)cs.textContent=cfg.sheetName?`現在の保存先：${cfg.sheetName}`:"";}
 function saveSettings(){if($("sKeySound"))cfg.keySound=$("sKeySound").checked;cfg.event=$("sEvent").value||"大会名未設定";cfg.date=$("sDate").value;cfg.mode=$("sMode").value;cfg.bibRange=$("sBibRange")?.value||"MIXED";cfg.point=$("sPoint").value||"地点未設定";cfg.staff=$("sStaff").value;cfg.top=$("sTop").value;cfg.relayGap=Math.max(1,Math.min(60,Number($("sRelayGap").value)||1));cfg.endpoint=$("sEndpoint").value.trim();cfg.sheetId=$("sSheetId").value.trim();cfg.sheetName="";save();$("settingsPanel").hidden=true;render();processQueue();}
-function clearRecords(){if(!confirm("この端末の登録データを全て消去します。No.も1から再開します。よろしいですか？"))return;records=[];sendQueue=[];seqCounter=0;lastSpeech="—";save();render();}
-function testDestination(){const status=$("connectionStatus"),endpoint=$("sEndpoint").value.trim();if(!endpoint){status.textContent="❌ Google Apps Script URLを入力してください";return}if(!navigator.onLine){status.textContent="❌ オフラインです";return}status.textContent="通信確認中…";const masterId=(document.getElementById("sharedMasterId")?.value||localStorage.getItem("taikai_voice_shared_master_id_v1")||"").trim();const date=$("sDate").value||"";const payload={action:"PING",sheetId:"",masterId,year:date.slice(0,4)||String(new Date().getFullYear()),event:$("sEvent").value||"接続確認",date,mode:$("sMode").value||"MARATHON",point:$("sPoint").value||"接続確認",staff:$("sStaff").value||"",time:now(),id:"PING_"+Date.now()};fetch(endpoint,{method:"POST",mode:"no-cors",headers:{"Content-Type":"text/plain;charset=UTF-8"},body:JSON.stringify(payload),cache:"no-store"}).then(()=>{status.textContent="✅ GASへ通信要求を送信できました。保存先IDの入力は不要です。";}).catch(()=>{status.textContent="❌ 通信確認できませんでした。GAS URL・通信状態を確認してください。";});}
+function clearRecords(){if(!confirm("この端末の登録データを全て消去します。No.も1から再開します。よろしいですか？"))return;records=[];sendQueue=sendQueue.filter(item=>item.action==="RECORD_REMOVE_V13");seqCounter=0;lastSpeech="—";save();render();}
+async function testDestination(){
+  const status=$("connectionStatus"), button=$("testConnectionBtn");
+  const endpoint=$("sEndpoint").value.trim();
+  if(!endpoint){status.textContent="❌ Google Apps Script URLを入力してください";return;}
+  if(!navigator.onLine){status.textContent="❌ オフラインです";return;}
+  button.disabled=true;
+  status.textContent="GAS の受領確認を確認中…";
+  try{
+    await window.v31CheckRecordTransport(endpoint);
+    status.textContent="✅ V13 の一括送信・取消・削除の受領確認に対応しています。";
+  }catch{
+    status.textContent="❌ V13 の受領確認を確認できません。GAS URL・公開設定・デプロイ版を確認してください。";
+  }finally{
+    button.disabled=false;
+  }
+}
 
 // Optional manual keypad. Default OFF; standard device keyboard remains available.
 (function initV31Keypad(){
@@ -466,7 +525,7 @@ function v31ConfirmCancel(){
   const id=r.id;
   if(!window.confirm("直前の「"+r.value+"」を取り消しますか？\n\nOK：取消実行\nキャンセル：手入力に戻る"))return;
   if(records.find(r=>!r.cancelled)?.id!==id){$("status").textContent="直前の記録が変わったため取消を中止しました";return;}
-  cancelLast();v31PlaySound("cancel");
+  if(cancelLast())v31PlaySound("cancel");
 }
 function v31RestoreInputView(){
   const panel=document.querySelector(".manual");
@@ -504,7 +563,7 @@ window.addEventListener("online",renderStartFlow);window.addEventListener("offli
     swReloading=true;
     location.reload();
   });
-  navigator.serviceWorker.register("sw.js?v=31prod20",{updateViaCache:"none"}).then(reg=>{
+  navigator.serviceWorker.register("sw.js?v=31prod21r2",{updateViaCache:"none"}).then(reg=>{
     reg.update().catch(()=>{});
     document.addEventListener("visibilitychange",()=>{
       if(document.visibilityState==="visible")reg.update().catch(()=>{});

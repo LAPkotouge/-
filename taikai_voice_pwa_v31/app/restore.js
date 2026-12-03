@@ -39,68 +39,6 @@
 })();
 
 // -----------------------------------------------------
-// 通常送信キューを安定化
-// ・5秒タイムアウトで途中停止しない
-// ・未送信が残っていれば定期的に再試行
-// ・同一レコードIDの重複防止はApps Script側で行う
-// -----------------------------------------------------
-processQueue = async function(){
-  if(isSending || !sendQueue.length || !cfg.endpoint || !navigator.onLine) return;
-
-  isSending = true;
-
-  try{
-    while(sendQueue.length && navigator.onLine){
-      const item = sendQueue[0];
-      const masterId=(document.getElementById('sharedMasterId')?.value||localStorage.getItem('lap_number_active_master_id')||localStorage.getItem('taikai_voice_shared_master_id_v1')||'').trim();
-      const date=String(item.date||cfg.date||'');
-      const payload = {...item,
-        action:'RECORD_ADD',
-        sheetId:item.sheetId || cfg.sheetId || "",
-        masterId,
-        year:date.slice(0,4)||String(new Date().getFullYear()),
-        event:String(item.event||cfg.event||''),
-        date,
-        mode:String(item.mode||cfg.mode||''),
-        relayGap:String(cfg.relayGap||''),
-        endpoint:String(cfg.endpoint||''),
-        inputType:String(item.inputType||(item.recognized?'音声認識':'ボタン'))
-      };
-
-      try{
-        await fetch(cfg.endpoint,{
-          method:"POST",
-          mode:"no-cors",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify(payload)
-        });
-
-        sendQueue.shift();
-        save();
-        render();
-        await new Promise(resolve=>setTimeout(resolve,120));
-      }catch(err){
-        break;
-      }
-    }
-  }finally{
-    isSending = false;
-  }
-};
-
-setInterval(()=>{
-  if(navigator.onLine && sendQueue.length) processQueue();
-},3000);
-
-window.addEventListener('focus',()=>{
-  if(navigator.onLine && sendQueue.length) processQueue();
-});
-
-document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden && navigator.onLine && sendQueue.length) processQueue();
-});
-
-// =====================================================
 // V30：アプリ内データを現在の地点シートへ再送信
 // 誤って「シート全消去」した場合の復旧用
 // =====================================================
@@ -171,48 +109,13 @@ document.addEventListener('visibilitychange',()=>{
     );
     if(!ok2) return;
 
-    btn.disabled=true;
-    let sent=0;
-    status.textContent=`再送信中… 0 / ${items.length}件`;
-
-    try{
-      for(const r of items){
-        const payload={
-          action:'ADD',
-          id:r.id||'',
-          seqNo:r.seqNo||'',
-          value:r.value||'',
-          recognized:!!r.recognized,
-          duplicate:!!r.duplicate,
-          lap:r.lap||'',
-          mode:r.mode||cfg.mode||'',
-          event:r.event||event,
-          date:r.date||date,
-          point:r.point||point,
-          staff:r.staff||currentFormValue('sStaff',cfg.staff),
-          time:r.time||'',
-          sheetId:sheetId,
-          recovery:true
-        };
-
-        await fetch(endpoint,{
-          method:'POST',
-          mode:'no-cors',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify(payload)
-        });
-
-        sent++;
-        status.textContent=`再送信中… ${sent} / ${items.length}件`;
-        await new Promise(resolve=>setTimeout(resolve,120));
-      }
-
-      status.textContent=`✅ ${sent}件の再送信要求を完了しました。スプレッドシートの「${point}」シートで件数とNo.を確認してください。アプリ内データは削除していません。`;
-    }catch(err){
-      status.textContent=`⚠ ${sent}件まで送信しましたが途中で停止しました。通信状態を確認して、もう一度実行してください。同じ記録IDはApps Script側で重複登録を防止します。`;
-    }finally{
-      btn.disabled=false;
-    }
+    const pendingIds=new Set(sendQueue.map(item=>String(item.id)));
+    const toSend=items.filter(item=>item.id&&!pendingIds.has(String(item.id)));
+    sendQueue.push(...toSend.map(item=>({...item,endpoint,sheetId,point,event,date,recovery:true})));
+    save();
+    render();
+    status.textContent=toSend.length+"件を再送信キューに追加しました。未送信件数とシートの記録を確認してください。";
+    processQueue();
   }
 
   btn.addEventListener('click',resendLocalRecords);
