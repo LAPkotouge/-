@@ -1,15 +1,15 @@
-const CACHE = "lap-number-v31-prod-ui18";
+const CACHE = "lap-number-v31-prod-ui20";
 
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE)
       .then(cache => cache.addAll([
         "./index.html",
-        "./style.css?v=31prod18",
-        "./app/app.js?v=31prod18",
-        "./app/restore.js?v=31prod18",
-        "./app/reliable.js?v=31prod18",
-        "./manifest.json?v=31prod18",
+        "./style.css?v=31prod20",
+        "./app/app.js?v=31prod20",
+        "./app/restore.js?v=31prod20",
+        "./app/reliable.js?v=31prod20",
+        "./manifest.json?v=31prod20",
         "./icon-192.svg",
         "./icon-512.svg"
       ]))
