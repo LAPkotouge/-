@@ -609,20 +609,24 @@ load();window.deleteNumber=deleteNumber;
   if(topLabel?.parentNode)topLabel.insertAdjacentElement("afterend",box);
   else sharedBox.parentNode.insertBefore(box,sharedBox);
 
-  // V31 / GAS V13: Android Chrome -> one-way POST. GAS completes CREATE_EVENT server-side.
-  async function createEventViaPost(params){
+  // V31: use GAS JSONP response to confirm CREATE_EVENT.
+  async function createEventViaGet(params){
     const endpoint=(document.getElementById("sEndpoint")?.value||cfg.endpoint||"").trim();
     if(!endpoint)throw new Error("Google Apps Script URLが未設定です");
-    // Android Chromeで確実にGASへ到達させる一方向POST。
-    // text/plain は no-cors のCORS-safelisted Content-Typeなのでpreflightを発生させない。
-    await fetch(endpoint,{
-      method:"POST",
-      mode:"no-cors",
-      headers:{"Content-Type":"text/plain;charset=UTF-8"},
-      body:JSON.stringify(params),
-      cache:"no-store"
+    const url=new URL(endpoint);
+    if(url.protocol!=="https:"||url.hostname!=="script.google.com")throw new Error("GAS URLが不正です");
+    const callback="lapCreate_"+Date.now()+"_"+Math.random().toString(36).slice(2);
+    for(const [key,value] of Object.entries(params))url.searchParams.set(key,String(value??""));
+    url.searchParams.set("callback",callback);
+    return new Promise((resolve,reject)=>{
+      const script=document.createElement("script");
+      let timer;
+      const cleanup=()=>{clearTimeout(timer);script.remove();delete window[callback];};
+      window[callback]=result=>{cleanup();if(result?.ok===true&&String(result.sheetId||"").trim())resolve(result);else reject(new Error(result?.error||"GASから保存先IDが返りませんでした"));};
+      script.onerror=()=>{cleanup();reject(new Error("GASの応答を取得できません。共有大会マスタを確認してから再試行してください"));};
+      timer=setTimeout(()=>{cleanup();reject(new Error("応答待ち時間超過。共有大会マスタを確認してから再試行してください"));},90000);
+      script.src=url.toString();document.head.appendChild(script);
     });
-    return {ok:true,queued:true};
   }
 
   async function createEventSpreadsheetV30(){
@@ -649,7 +653,7 @@ load();window.deleteNumber=deleteNumber;
     btn.disabled=true;
     status.textContent="新規大会を作成中… Googleドライブと共有大会マスタを確認しています。";
     try{
-      const res=await createEventViaPost({
+      const res=await createEventViaGet({
         action:"CREATE_EVENT",
         masterId,
         year:String(year),
@@ -663,12 +667,10 @@ load();window.deleteNumber=deleteNumber;
       if(document.getElementById("sharedYear"))document.getElementById("sharedYear").value=year;
       localStorage.setItem(MASTER_ID_KEY,masterId);
       localStorage.setItem("lap_number_active_master_id",masterId);
-      document.getElementById("sSheetId").value="";
-      cfg.sheetId="";
-      status.textContent=`📤 ${filename} の作成要求をGASへ送信しました。保存先IDの入力は不要です。記録送信時にGASが共有大会マスタから保存先を自動解決します。`;
-      document.getElementById("saveSettings")?.click();
+      document.getElementById("sSheetId").value=String(res.sheetId).trim();
+      status.textContent=`✅ ${res.sheetName||filename} ${res.exists?"既存大会を確認しました":"作成完了しました"}。保存先IDを設定しました。「設定を保存」を押してください。`;
     }catch(e){
-      status.textContent=`❌ GASへの大会作成要求を送信できませんでした：${e.message||e}。共有大会マスタID・GAS URL・通信状態を確認してください。`;
+      status.textContent=`❌ 大会作成の成功を確認できませんでした：${e.message||e}。共有大会マスタID・GAS URL・通信状態を確認してください。`;
     }finally{
       btn.disabled=false;
     }
